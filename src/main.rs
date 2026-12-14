@@ -12,6 +12,8 @@ use unicode_normalization::UnicodeNormalization;
 mod checklist;
 use checklist::gap_check;
 mod derived;
+#[cfg(feature = "extract")]
+mod extract;
 mod mcp;
 mod paragraphs;
 mod stale;
@@ -38,7 +40,7 @@ struct Extraction {
     documents: Vec<Document>,
     failures: Vec<Value>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Document {
     sha256: String,
     page_count: u32,
@@ -605,9 +607,9 @@ fn snapshot_missing(root: &Path) -> Option<String> {
     (!built).then(|| {
         format!(
             "snapshot_missing: {root} has no index.sqlite3. Build it with `aasb-corpus build {root}`; \
-             if {root} has no extracted/ folder yet, first run `python -X utf8 tools/extract.py {root}` \
-             and `python -X utf8 tools/second_reader.py {root}` from the pdf-inspector environment \
-             (README, 'Rebuild a new snapshot')."
+             if {root} has no extracted/ folder yet, first run `aasb-corpus extract {root}` \
+             (built with `--features extract`) and `python -X utf8 tools/second_reader.py {root}` \
+             from a Python environment with pypdf (README, 'Rebuild a new snapshot')."
         )
     })
 }
@@ -1495,20 +1497,32 @@ fn verify(root: &Path, connection: &Connection) -> Result<Value> {
     )
 }
 
+#[cfg(feature = "extract")]
+fn extract_command(root: &Path) -> Result<Value> {
+    extract::command(root, &extract::PdfInspector::from_env()?)
+}
+#[cfg(not(feature = "extract"))]
+fn extract_command(_: &Path) -> Result<Value> {
+    Err(
+        "extract is not in this build; build with `cargo build --release --features extract`"
+            .into(),
+    )
+}
+
 fn run() -> Result<Value> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.len() < 2 {
         return Err(
-            "usage: aasb-corpus <build|stats|catalogue|search|paragraph|page|verify-quote|verify|checklist|gap-check|mcp|stale> SNAPSHOT [arguments]"
+            "usage: aasb-corpus <extract|build|stats|catalogue|search|paragraph|page|verify-quote|verify|checklist|gap-check|mcp|stale> SNAPSHOT [arguments]"
                 .into(),
         );
     }
     let root = Path::new(&arguments[1]);
-    if arguments[0] == "build" && arguments.len() == 2 {
-        return build(root);
-    }
-    if arguments[0] == "stale" {
-        return stale::command(root, &arguments[2..]);
+    match (arguments[0].as_str(), arguments.len()) {
+        ("extract", 2) => return extract_command(root),
+        ("build", 2) => return build(root),
+        ("stale", _) => return stale::command(root, &arguments[2..]),
+        _ => {}
     }
     let connection = open(root)?;
     match arguments[0].as_str() {
@@ -1901,7 +1915,7 @@ mod tests {
     }
     #[test]
     fn source_names_cannot_escape_the_snapshot() {
-        for name in ["", "..", "../a.pdf", "a/b.pdf", "a\\b.pdf", "C:foo"] {
+        for name in ["", ".", "..", "../a.pdf", "a/b.pdf", "a\\b.pdf", "C:foo"] {
             assert!(filename(name).is_err());
         }
         assert_eq!(filename("001-source.pdf").unwrap(), "001-source.pdf");

@@ -759,9 +759,9 @@ fn expected_snapshot_missing(root: &Path) -> String {
     let root = root.display();
     format!(
         "snapshot_missing: {root} has no index.sqlite3. Build it with `aasb-corpus build {root}`; \
-         if {root} has no extracted/ folder yet, first run `python -X utf8 tools/extract.py {root}` \
-         and `python -X utf8 tools/second_reader.py {root}` from the pdf-inspector environment \
-         (README, 'Rebuild a new snapshot')."
+         if {root} has no extracted/ folder yet, first run `aasb-corpus extract {root}` \
+         (built with `--features extract`) and `python -X utf8 tools/second_reader.py {root}` \
+         from a Python environment with pypdf (README, 'Rebuild a new snapshot')."
     )
 }
 
@@ -1448,6 +1448,47 @@ fn the_version_flag_prints_the_package_version() {
         String::from_utf8(output.stdout).unwrap(),
         format!("aasb-corpus {}\n", env!("CARGO_PKG_VERSION"))
     );
+}
+
+/// Runs `extract` on `root` with each native library setting set to its value or unset.
+fn extract_failure(root: &Path, pdfium: Option<&str>, ort: Option<&str>) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aasb-corpus"));
+    command.arg("extract").arg(root);
+    for (name, value) in [("PDFIUM_LIB_PATH", pdfium), ("ORT_DYLIB_PATH", ort)] {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    let output = command.output().unwrap();
+    assert!(!output.status.success(), "{pdfium:?} {ort:?}");
+    String::from_utf8(output.stderr).unwrap().trim().into()
+}
+
+#[test]
+fn extract_needs_its_feature_and_absolute_library_paths() {
+    let fixture = Fixture::new();
+    let library = Some(env!("CARGO_BIN_EXE_aasb-corpus"));
+    if cfg!(feature = "extract") {
+        // Each refusal comes before the snapshot is read, whose extracted/ already exists.
+        assert_eq!(
+            extract_failure(&fixture.0, None, library),
+            "PDFIUM_LIB_PATH must be the absolute path of an existing library"
+        );
+        assert_eq!(
+            extract_failure(&fixture.0, library, Some("libonnxruntime.so")),
+            "ORT_DYLIB_PATH must be the absolute path of an existing library"
+        );
+        assert_eq!(
+            extract_failure(&fixture.0, library, library),
+            "Extraction destination already exists; choose a new snapshot"
+        );
+    } else {
+        assert_eq!(
+            extract_failure(&fixture.0, library, library),
+            "extract is not in this build; build with `cargo build --release --features extract`"
+        );
+    }
 }
 
 #[test]
